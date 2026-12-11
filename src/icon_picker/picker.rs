@@ -495,7 +495,7 @@ mod tests {
         IconEntry {
             icon: "x".to_string(),
             name: name.to_string(),
-            name_lower: name.to_lowercase(),
+            search_text: name.to_lowercase(),
         }
     }
 
