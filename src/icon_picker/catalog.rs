@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
 
 use clap::ValueEnum;
@@ -22,7 +23,8 @@ pub enum SearchMode {
 pub struct IconEntry {
     pub icon: String,
     pub name: String,
-    pub name_lower: String,
+    /// Lowercased name plus any search keywords; what the query is matched against.
+    pub search_text: String,
 }
 
 pub struct IconSection {
@@ -68,14 +70,15 @@ impl IconCatalogData {
         enabled_tabs: &[IconPickerTab],
         custom_kaomoji_file: Option<&Path>,
     ) -> Result<Self, String> {
+        let emoji_keywords = load_emoji_keywords();
         let emoji_sections = vec![
             IconSection {
                 title: "Common Emoji".to_string(),
-                entries: build_emoji_common(),
+                entries: build_emoji_common(&emoji_keywords),
             },
             IconSection {
                 title: "All Emoji".to_string(),
-                entries: build_emoji_all(),
+                entries: build_emoji_all(&emoji_keywords),
             },
         ];
 
@@ -248,8 +251,8 @@ fn filter_sections<'a>(
                     .entries
                     .iter()
                     .filter(|entry| match mode {
-                        SearchMode::Simple => entry.name_lower.contains(&query_lower),
-                        SearchMode::Fuzzy => fuzzy_match(&entry.name_lower, &query_lower),
+                        SearchMode::Simple => entry.search_text.contains(&query_lower),
+                        SearchMode::Fuzzy => fuzzy_match(&entry.search_text, &query_lower),
                     })
                     .collect()
             };
@@ -329,12 +332,28 @@ fn levenshtein(a: &str, b: &str) -> usize {
 fn make_entry(icon: String, name: String) -> IconEntry {
     IconEntry {
         icon,
-        name_lower: name.to_lowercase(),
+        search_text: name.to_lowercase(),
         name,
     }
 }
 
-fn build_emoji_common() -> Vec<IconEntry> {
+/// Extra search keywords per emoji (e.g. "coffee" for ☕ "hot beverage"),
+/// generated from rofimoji's emoji data (MIT): https://github.com/fdw/rofimoji
+/// Keys have U+FE0F stripped so they match regardless of variation selector.
+fn load_emoji_keywords() -> HashMap<String, String> {
+    serde_json::from_str(include_str!("../../data/emoji_keywords.json"))
+        .expect("invalid emoji_keywords.json")
+}
+
+fn make_emoji_entry(emoji: &emojis::Emoji, keywords: &HashMap<String, String>) -> IconEntry {
+    let mut entry = make_entry(emoji.as_str().to_string(), emoji.name().to_string());
+    if let Some(kw) = keywords.get(&emoji.as_str().replace('\u{fe0f}', "")) {
+        entry.search_text = format!("{} {kw}", entry.search_text);
+    }
+    entry
+}
+
+fn build_emoji_common(keywords: &HashMap<String, String>) -> Vec<IconEntry> {
     let raw = include_str!("../../data/emoji.json");
     let val: Value = serde_json::from_str(raw).expect("invalid emoji.json");
     let common = val["common"]
@@ -343,19 +362,13 @@ fn build_emoji_common() -> Vec<IconEntry> {
     common
         .iter()
         .filter_map(|v| v.as_str())
-        .filter_map(|s| {
-            let emoji = emojis::get(s)?;
-            Some(make_entry(
-                emoji.as_str().to_string(),
-                emoji.name().to_string(),
-            ))
-        })
+        .filter_map(|s| Some(make_emoji_entry(emojis::get(s)?, keywords)))
         .collect()
 }
 
-fn build_emoji_all() -> Vec<IconEntry> {
+fn build_emoji_all(keywords: &HashMap<String, String>) -> Vec<IconEntry> {
     emojis::iter()
-        .map(|emoji| make_entry(emoji.as_str().to_string(), emoji.name().to_string()))
+        .map(|emoji| make_emoji_entry(emoji, keywords))
         .collect()
 }
 
@@ -633,6 +646,21 @@ mod tests {
         }];
         let views = filter_sections(&sections, "grin", SearchMode::Simple);
         assert_eq!(views[0].entries.len(), 1);
+    }
+
+    #[test]
+    fn emoji_found_by_keyword_not_in_name() {
+        let sections = vec![IconSection {
+            title: "A".to_string(),
+            entries: build_emoji_all(&load_emoji_keywords()),
+        }];
+        for (query, icon) in [("coffee", "☕"), ("devil", "😈"), ("+1", "👍")] {
+            let views = filter_sections(&sections, query, SearchMode::Simple);
+            assert!(
+                views[0].entries.iter().any(|e| e.icon == icon),
+                "{query} should find {icon}"
+            );
+        }
     }
 
     #[test]
