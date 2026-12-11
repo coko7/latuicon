@@ -247,14 +247,17 @@ fn filter_sections<'a>(
             let entries: Vec<&IconEntry> = if query_lower.is_empty() {
                 section.entries.iter().collect()
             } else {
-                section
+                let mut matched: Vec<&IconEntry> = section
                     .entries
                     .iter()
                     .filter(|entry| match mode {
                         SearchMode::Simple => entry.search_text.contains(&query_lower),
                         SearchMode::Fuzzy => fuzzy_match(&entry.search_text, &query_lower),
                     })
-                    .collect()
+                    .collect();
+                // Stable sort: equally ranked entries keep catalog order.
+                matched.sort_by_cached_key(|entry| match_rank(entry, &query_lower));
+                matched
             };
             if entries.is_empty() {
                 None
@@ -266,6 +269,44 @@ fn filter_sections<'a>(
             }
         })
         .collect()
+}
+
+/// Ranks a matched entry against a lowercased query; lower sorts first.
+/// Whole-word matches beat prefixes, which beat substrings, which beat
+/// fuzzy-only matches; within each tier the name beats the keywords.
+fn match_rank(entry: &IconEntry, query: &str) -> u8 {
+    let name = entry.name.to_lowercase();
+    // search_text is the lowercased name followed by the keywords.
+    let keywords = entry.search_text.strip_prefix(name.as_str()).unwrap_or("");
+    let has_word = |text: &str| words(text).any(|word| word == query);
+    let has_word_prefix = |text: &str| words(text).any(|word| word.starts_with(query));
+    if name == query {
+        0
+    } else if has_word(&name) {
+        1
+    } else if has_word(keywords) {
+        2
+    } else if name.starts_with(query) {
+        3
+    } else if has_word_prefix(&name) {
+        4
+    } else if has_word_prefix(keywords) {
+        5
+    } else if name.contains(query) {
+        6
+    } else if keywords.contains(query) {
+        7
+    } else {
+        8
+    }
+}
+
+/// Splits on whitespace, yielding each word as-is (so emoticons like ":)"
+/// match whole) and with separator punctuation trimmed ("person: beard").
+/// Hyphenated words ("heart-eyes") and symbols ("+1") stay intact.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split_whitespace()
+        .flat_map(|word| [word, word.trim_matches([':', ',', '(', ')'])])
 }
 
 /// Returns true if `name` matches `query` — exact substring first, then
@@ -656,6 +697,44 @@ mod tests {
         }];
         let views = filter_sections(&sections, "grin", SearchMode::Simple);
         assert_eq!(views[0].entries.len(), 1);
+    }
+
+    #[test]
+    fn filter_sections_ranks_exact_then_word_then_prefix_then_substring() {
+        let sections = vec![IconSection {
+            title: "A".to_string(),
+            entries: vec![
+                entry("teddy bear"),
+                entry("bearded person"),
+                entry("forbearance"),
+                entry("bear"),
+            ],
+        }];
+        let views = filter_sections(&sections, "bear", SearchMode::Simple);
+        let names: Vec<&str> = views[0].entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["bear", "teddy bear", "bearded person", "forbearance"]
+        );
+    }
+
+    #[test]
+    fn emoji_search_puts_best_match_first() {
+        let sections = vec![IconSection {
+            title: "A".to_string(),
+            entries: build_emoji_all(&load_emoji_keywords()),
+        }];
+        for (query, icon) in [
+            ("bear", "🐻"),
+            ("cog", "⚙\u{fe0f}"),
+            (":D", "😄"),
+            (":)", "🙂"),
+            (":(", "🙁"),
+            ("<3", "❤\u{fe0f}"),
+        ] {
+            let views = filter_sections(&sections, query, SearchMode::Fuzzy);
+            assert_eq!(views[0].entries[0].icon, icon, "{query}");
+        }
     }
 
     #[test]
