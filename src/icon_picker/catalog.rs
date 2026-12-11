@@ -339,16 +339,26 @@ fn make_entry(icon: String, name: String) -> IconEntry {
 
 /// Extra search keywords per emoji (e.g. "coffee" for ☕ "hot beverage"),
 /// generated from rofimoji's emoji data (MIT): https://github.com/fdw/rofimoji
+/// plus hand-written ASCII emoticons (e.g. ":D" for 😄).
 /// Keys have U+FE0F stripped so they match regardless of variation selector.
 fn load_emoji_keywords() -> HashMap<String, String> {
-    serde_json::from_str(include_str!("../../data/emoji_keywords.json"))
-        .expect("invalid emoji_keywords.json")
+    let mut keywords: HashMap<String, String> =
+        serde_json::from_str(include_str!("../../data/emoji_keywords.json"))
+            .expect("invalid emoji_keywords.json");
+    let emoticons: HashMap<String, String> =
+        serde_json::from_str(include_str!("../../data/emoji_emoticons.json"))
+            .expect("invalid emoji_emoticons.json");
+    for (emoji, emoticons) in emoticons {
+        let kw = keywords.entry(emoji).or_default();
+        *kw = format!("{kw} {emoticons}").trim_start().to_string();
+    }
+    keywords
 }
 
 fn make_emoji_entry(emoji: &emojis::Emoji, keywords: &HashMap<String, String>) -> IconEntry {
     let mut entry = make_entry(emoji.as_str().to_string(), emoji.name().to_string());
     if let Some(kw) = keywords.get(&emoji.as_str().replace('\u{fe0f}', "")) {
-        entry.search_text = format!("{} {kw}", entry.search_text);
+        entry.search_text = format!("{} {}", entry.search_text, kw.to_lowercase());
     }
     entry
 }
@@ -654,7 +664,13 @@ mod tests {
             title: "A".to_string(),
             entries: build_emoji_all(&load_emoji_keywords()),
         }];
-        for (query, icon) in [("coffee", "☕"), ("devil", "😈"), ("+1", "👍")] {
+        for (query, icon) in [
+            ("coffee", "☕"),
+            ("devil", "😈"),
+            ("+1", "👍"),
+            (":D", "😄"),
+            ("<3", "❤\u{fe0f}"),
+        ] {
             let views = filter_sections(&sections, query, SearchMode::Simple);
             assert!(
                 views[0].entries.iter().any(|e| e.icon == icon),
